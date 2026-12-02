@@ -3,6 +3,7 @@
 # the first line of the file. Used by test/run.sh so no real secret or passphrase is involved.
 #   SHIM_PW      the passphrase the caller "types" (default: pw)
 #   SHIM_PW_ENC  the passphrase to encrypt with, when different (used to test `passwd`)
+#   SHIM_STRICT  1: decrypt only with SHIM_PW (what the user "types"), as real age does
 pw="${SHIM_PW:-pw}"
 enc="${SHIM_PW_ENC:-$pw}"
 case "${1:-}" in
@@ -14,7 +15,7 @@ case "${1:-}" in
   -d)
     f="${2:-}"; [ -f "$f" ] || { echo "age: error: no such file: $f" >&2; exit 1; }
     have=$(head -1 "$f")
-    if [ "$have" != "SHIM:$pw" ] && [ "$have" != "SHIM:$enc" ]; then
+    if [ "$have" != "SHIM:$pw" ] && { [ "${SHIM_STRICT:-}" = 1 ] || [ "$have" != "SHIM:$enc" ]; }; then
       echo "age: error: incorrect passphrase" >&2; exit 1
     fi
     tail -n +2 "$f" | base64 -d
