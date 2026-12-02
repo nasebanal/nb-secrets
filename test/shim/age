@@ -1,18 +1,46 @@
 #!/usr/bin/env bash
-# Test double for `age` (passphrase mode only). NOT encryption: the "passphrase" is recorded in
-# the first line of the file. Used by test/run.sh so no real secret or passphrase is involved.
-#   SHIM_PW      the passphrase the caller "types" (default: pw)
-#   SHIM_PW_ENC  the passphrase to encrypt with, when different (used to test `passwd`)
-#   SHIM_STRICT  1: decrypt only with SHIM_PW (what the user "types"), as real age does
+# Test double for `age` (passphrase mode and recipient / identity mode). NOT encryption: a
+# passphrase file records the passphrase in its first line, a recipient file records the public
+# key. Used by test/run.sh so no real secret or passphrase is involved.
+#   SHIM_PW           the passphrase the caller "types" (default: pw)
+#   SHIM_PW_ENC       the passphrase to encrypt with, when different (used to test `passwd`)
+#   SHIM_STRICT       1: decrypt only with SHIM_PW (what the user "types"), as real age does
+#   SHIM_LOG          a file that gets one line per call: p (age -p), r (age -r), d (age -d FILE),
+#                     di (age -d -i ID FILE); tests use it to prove no passphrase was asked
+#   SHIM_FAIL_FIRST   the first N calls of `age -d FILE` fail (a wrong passphrase); needs SHIM_STATE,
+#                     a file that counts those calls
+#   SHIM_BREAK_VERIFY 1: `age -d -i ID FILE` fails for a FILE ending in .new (a failed verification)
 pw="${SHIM_PW:-pw}"
 enc="${SHIM_PW_ENC:-$pw}"
+log() { [ -z "${SHIM_LOG:-}" ] || echo "$1" >> "$SHIM_LOG"; return 0; }
 case "${1:-}" in
   --version) echo "age-shim"; exit 0 ;;
   -p)
+    log p
     [ "${2:-}" = "-o" ] && [ -n "${3:-}" ] || { echo "shim: expected: age -p -o FILE" >&2; exit 2; }
     { echo "SHIM:$enc"; base64; } > "$3"
     ;;
+  -r)
+    log r
+    [ -n "${2:-}" ] && [ "${3:-}" = "-o" ] && [ -n "${4:-}" ] || { echo "shim: expected: age -r PUB -o FILE" >&2; exit 2; }
+    { echo "SHIMPUB:$2"; base64; } > "$4"
+    ;;
   -d)
+    if [ "${2:-}" = "-i" ]; then
+      log di
+      id="${3:-}"; f="${4:-}"
+      [ -r "$id" ] && [ -f "$f" ] || { echo "age: error: expected: age -d -i ID FILE" >&2; exit 1; }
+      case "$f" in *.new) [ "${SHIM_BREAK_VERIFY:-}" != 1 ] || { echo "age: error: no identity matched" >&2; exit 1; } ;; esac
+      n=$(sed -n 's/^AGE-SECRET-KEY-SHIM-//p' "$id" | head -1)
+      [ -n "$n" ] && [ "$(head -1 "$f")" = "SHIMPUB:age1shim-$n" ] || { echo "age: error: no identity matched any of the file's recipients" >&2; exit 1; }
+      tail -n +2 "$f" | base64 -d
+      exit 0
+    fi
+    log d
+    if [ -n "${SHIM_FAIL_FIRST:-}" ] && [ -n "${SHIM_STATE:-}" ]; then
+      c=$(cat "$SHIM_STATE" 2>/dev/null || echo 0); c=$((c + 1)); echo "$c" > "$SHIM_STATE"
+      [ "$c" -gt "$SHIM_FAIL_FIRST" ] || { echo "age: error: incorrect passphrase" >&2; exit 1; }
+    fi
     f="${2:-}"; [ -f "$f" ] || { echo "age: error: no such file: $f" >&2; exit 1; }
     have=$(head -1 "$f")
     if [ "$have" != "SHIM:$pw" ] && { [ "${SHIM_STRICT:-}" = 1 ] || [ "$have" != "SHIM:$enc" ]; }; then

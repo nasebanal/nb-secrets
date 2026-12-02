@@ -70,7 +70,7 @@ out=$("$NBS" bogus 2>&1); rc=$?
 check "unknown command: exit 1" rc_is 1
 
 echo "help for each command"
-for c in run shell list set delete passwd compare doctor --install --uninstall; do
+for c in run shell list set delete passwd init migrate compare doctor --install --uninstall; do
   for flag in -h --help; do
     out=$(cd "$work" && HOME="$work/nohome" "$NBS" "$c" "$flag" 2>/dev/null </dev/null); rc=$?
     check "$c $flag: its usage and description on stdout, exit 0, no terminal needed" bash -c '[ '"$rc"' -eq 0 ] && printf "%s\n" "$1" | head -1 | grep -qE "^Usage: nb-secrets $2( |$)" && [ "$(printf "%s\n" "$1" | grep -c "^  ")" -ge 1 ]' _ "$out" "$c"
@@ -82,7 +82,7 @@ check "run -h shows its option, not the one of list" bash -c 'printf "%s" "$1" |
 out=$("$NBS" list -h)
 check "list -h shows its option and not another command paragraph" bash -c 'printf "%s" "$1" | grep -q -- "--stale DAYS" && ! printf "%s" "$1" | grep -qE -- "--only|add NAME or replace"' _ "$out"
 # Each description must be there to its last line, and stop before the next one.
-for pair in 'run|the command with empty values.' 'shell|replaces the value from the file.' 'list|also flags variables older than DAYS or undated and exits 1.' 'set|A new file is created if <file.age> does not exist.' 'delete|remove NAME after a y/N confirmation.' 'passwd|manager at once: it is the only key to the file.' 'compare|The old file is executed as shell code' 'doctor|plaintext (credential.helper=store). Exits 1 if anything is flagged.' '--install|somewhere else, it stops and says so. If DIR is not on your PATH it prints the line to add.' '--uninstall|Your encrypted files are not touched.'; do
+for pair in 'run|the command with empty values.' 'shell|replaces the value from the file.' 'list|also flags variables older than DAYS or undated and exits 1.' 'set|is refused with a pointer to `migrate`.' 'delete|remove NAME after a y/N confirmation.' 'passwd|manager at once: it is the only key to the file.' 'init|there is no recovery.' 'migrate|delete it yourself.' 'compare|The old file is executed as shell code' 'doctor|plaintext (credential.helper=store). Exits 1 if anything is flagged.' '--install|somewhere else, it stops and says so. If DIR is not on your PATH it prints the line to add.' '--uninstall|Your encrypted files are not touched.'; do
   c=${pair%%|*}; last=${pair#*|}
   out=$("$NBS" "$c" -h); rc=$?
   check "$c -h: the whole description, nothing after it" bash -c 'printf "%s\n" "$1" | tail -1 | grep -qF -- "$2"' _ "$out" "$last"
@@ -138,6 +138,23 @@ printf 'export Q=1\n' | age -p -o "$work/q.age"
 out=$("$NBS" run "$work/q.age" -- true </dev/null 2>&1); rc=$?
 check "run refuses without a terminal" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "interactive terminal"' _ "$out"
 
+echo "init"
+pty "" "'$NBS' init t"
+check "init creates the key pair and no data file" bash -c '[ '"$rc"' -eq 0 ] && [ -f "$1/t.key.age" ] && [ -f "$1/t.pub" ] && [ ! -e "$1/t.env.age" ]' _ "$NB_SECRETS_DIR"
+check "init says to save the passphrase" has "password manager"
+check "init never prints a private key" bash -c '! printf "%s" "$1" | grep -q "AGE-SECRET-KEY"' _ "$out"
+check "init: the key file holds no plaintext private key" bash -c '! grep -q "AGE-SECRET-KEY" "$1/t.key.age" && grep -q "^age1" "$1/t.pub"' _ "$NB_SECRETS_DIR"
+check "init: files are mode 600" bash -c 'for x in "$1/t.key.age" "$1/t.pub"; do [ "$(stat -c %a "$x" 2>/dev/null || stat -f %Lp "$x")" = 600 ] || exit 1; done' _ "$NB_SECRETS_DIR"
+cp "$NB_SECRETS_DIR/t.key.age" "$work/t.key.before"
+pty "" "'$NBS' init t"
+check "init refuses to overwrite, nothing changes" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "already exists" && cmp -s "$2/t.key.age" "$3"' _ "$out" "$NB_SECRETS_DIR" "$work/t.key.before"
+pty "" "'$NBS' init 'a/b'"
+check "init refuses a name with a slash" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "invalid name"' _ "$out"
+pty "" "SHIM_STRICT=1 SHIM_PW_ENC=other '$NBS' init u"
+check "init with a passphrase that does not verify creates nothing" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "verification failed" && ! ls "$2"/u.* >/dev/null 2>&1' _ "$out" "$NB_SECRETS_DIR"
+out=$("$NBS" init x </dev/null 2>&1); rc=$?
+check "init refuses without a terminal" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "interactive terminal"' _ "$out"
+
 echo "set / list"
 pty "$SECRET1\n" "'$NBS' set '$F' API_TOKEN"
 check "set creates a new file" rc_is 0
@@ -151,7 +168,17 @@ check "list shows both names" bash -c 'printf "%s" "$1" | grep -q API_TOKEN && p
 check "list shows today's date" has "$(date +%F)"
 check "list never prints a value" bash -c '! printf "%s" "$1" | grep -qF "$2"' _ "$out" "$SECRET1"
 pty "" "'$NBS' list"
-check "list (no file) shows the .age files" has "t.env.age"
+check "list (no file) shows the data files, not the key files" bash -c 'printf "%s" "$1" | grep -q "t.env.age" && ! printf "%s" "$1" | grep -q "key.age"' _ "$out"
+rm -f "$work/log"
+pty "no-passphrase\n" "SHIM_LOG='$work/log' '$NBS' set '$F' NOPASS"
+check "set encrypts to the public key: no age -p call, one key decryption" bash -c '[ '"$rc"' -eq 0 ] && ! grep -qx p "$1" && grep -qx r "$1" && [ "$(grep -cx d "$1")" -eq 1 ]' _ "$work/log"
+pty "x\n" "'$NBS' set '$NB_SECRETS_DIR/nokey.env.age' X"
+check "set without a key pair fails and points to init" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "nb-secrets init nokey"' _ "$out"
+cp "$work/q.age" "$work/q.before"
+pty "x\n" "'$NBS' set '$work/q.age' X"
+check "set on an old-format file fails and points to migrate" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "nb-secrets migrate" && cmp -s "$2" "$3" && [ ! -e "$2.new" ]' _ "$out" "$work/q.age" "$work/q.before"
+pty "y\n" "'$NBS' delete '$work/q.age' Q"
+check "delete on an old-format file fails and points to migrate" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "nb-secrets migrate" && cmp -s "$2" "$3" && [ ! -e "$2.new" ]' _ "$out" "$work/q.age" "$work/q.before"
 pty "v2\n" "'$NBS' set '$F' API_TOKEN"
 check "set replaces an existing name" has "replaced: API_TOKEN"
 pty "x\n" "'$NBS' set '$F' PATH"
@@ -179,6 +206,17 @@ check "run returns the command's exit status" rc_is 7
 pty "" "API_TOKEN=outer '$NBS' run '$F' -- true; echo \"after=\${DB_PASSWORD:-gone}\""
 check "run leaves nothing in the calling shell" has "after=gone"
 
+echo "passphrase retries"
+rm -f "$work/cnt"
+pty "" "SHIM_FAIL_FIRST=2 SHIM_STATE='$work/cnt' '$NBS' run '$F' -- echo ran"
+check "run: a wrong passphrase is asked again; the third try works" bash -c '[ '"$rc"' -eq 0 ] && printf "%s" "$1" | grep -qx ran && [ "$(cat "$2")" = 3 ]' _ "$out" "$work/cnt"
+rm -f "$work/cnt"
+pty "" "SHIM_FAIL_FIRST=3 SHIM_STATE='$work/cnt' '$NBS' run '$F' -- echo ran"
+check "run: three wrong passphrases end it, command not run" bash -c '[ '"$rc"' -ne 0 ] && ! printf "%s" "$1" | grep -qx ran && printf "%s" "$1" | grep -q "decrypt failed" && [ "$(cat "$2")" = 3 ]' _ "$out" "$work/cnt"
+rm -f "$work/cnt"
+pty "" "SHIM_FAIL_FIRST=1 SHIM_STATE='$work/cnt' '$NBS' run '$work/q.age' -- echo ran"
+check "run on an old-format file asks again too" bash -c '[ '"$rc"' -eq 0 ] && printf "%s" "$1" | grep -qx ran && [ "$(cat "$2")" = 2 ]' _ "$out" "$work/cnt"
+
 echo "shell"
 # A stand-in for the interactive shell: reports what it was given (lengths and set/unset only).
 cat > "$work/fakeshell" <<'FAKE'
@@ -202,7 +240,7 @@ check "shell with a wrong passphrase starts no shell" bash -c '[ '"$rc"' -ne 0 ]
 pty "" "NB_SECRETS_ACTIVE=other SHELL='$work/fakeshell' '$NBS' shell '$F'"
 check "shell refuses to nest" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "already in a secrets shell" && ! printf "%s" "$1" | grep -q "label="' _ "$out"
 export ODD="$work/a%n\$(x).env.age"
-cp "$F" "$ODD"
+cp "$work/q.age" "$ODD"
 pty "" "SHELL='$work/fakeshell' '$NBS' shell \"\$ODD\""
 check "shell keeps only plain characters in the marker" has "label=a_n__x_ "
 pty "" "SHELL='$work/fakeshell' '$NBS' shell '$F' extra"
@@ -218,26 +256,42 @@ check "delete answered y removes it" has "deleted: FROM_PIPE"
 pty "y\n" "'$NBS' delete '$F' NOT_THERE"
 check "delete of an unknown name fails" bash -c '[ '"$rc"' -ne 0 ]'
 
-echo "set / delete keep the file's passphrase"
+echo "migrate"
+pty "" "'$NBS' migrate '$work/q.age' q2"
+check "migrate writes the key pair and the data file" bash -c '[ '"$rc"' -eq 0 ] && printf "%s" "$1" | grep -q "^migrated" && [ -f "$2/q2.key.age" ] && [ -f "$2/q2.pub" ] && [ -f "$2/q2.env.age" ]' _ "$out" "$NB_SECRETS_DIR"
+check "migrate keeps the old file" cmp -s "$work/q.age" "$work/q.before"
+pty "" "'$NBS' run '$NB_SECRETS_DIR/q2.env.age' -- sh -c 'echo q=\$Q'"
+check "the migrated file gives the same variable" has "q=1"
+pty "" "'$NBS' migrate '$work/q.age' q2"
+check "migrate refuses an existing name" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "already exists"' _ "$out"
+pty "" "'$NBS' migrate '$F' q3"
+check "migrate refuses a file that already has a key pair" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "already has a key pair"' _ "$out"
+pty "" "SHIM_BREAK_VERIFY=1 '$NBS' migrate '$work/q.age' q4"
+check "migrate with a failed verification creates nothing" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "verification failed" && ! ls "$2"/q4.* >/dev/null 2>&1' _ "$out" "$NB_SECRETS_DIR"
+
+echo "failed verification keeps the file"
 cp "$F" "$work/before.age"
-pty "v3\n" "SHIM_STRICT=1 SHIM_PW_ENC=other '$NBS' set '$F' API_TOKEN"
-check "set with a different passphrase on re-encrypt fails" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "verification failed"' _ "$out"
-check "set failure leaves the file unchanged" cmp -s "$F" "$work/before.age"
-check "set failure leaves no .new" test ! -e "$F.new"
-pty "y\n" "SHIM_STRICT=1 SHIM_PW_ENC=other '$NBS' delete '$F' API_TOKEN"
-check "delete with a different passphrase on re-encrypt fails" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "verification failed"' _ "$out"
-check "delete failure leaves the file unchanged" cmp -s "$F" "$work/before.age"
-check "delete failure leaves no .new" test ! -e "$F.new"
-pty "" "SHIM_STRICT=1 '$NBS' list '$F'"
-check "the usual passphrase still reads the old variables" bash -c '[ '"$rc"' -eq 0 ] && printf "%s" "$1" | grep -q API_TOKEN && printf "%s" "$1" | grep -q DB_PASSWORD' _ "$out"
+pty "v3\n" "SHIM_BREAK_VERIFY=1 '$NBS' set '$F' API_TOKEN"
+check "set that fails verification: error, file unchanged, no .new" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "verification failed" && cmp -s "$2" "$3" && [ ! -e "$2.new" ]' _ "$out" "$F" "$work/before.age"
+pty "y\n" "SHIM_BREAK_VERIFY=1 '$NBS' delete '$F' API_TOKEN"
+check "delete that fails verification: error, file unchanged, no .new" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "verification failed" && cmp -s "$2" "$3" && [ ! -e "$2.new" ]' _ "$out" "$F" "$work/before.age"
+pty "" "'$NBS' list '$F'"
+check "the file still has its variables" bash -c '[ '"$rc"' -eq 0 ] && printf "%s" "$1" | grep -q API_TOKEN && printf "%s" "$1" | grep -q DB_PASSWORD' _ "$out"
 
 echo "passwd"
+cp "$NB_SECRETS_DIR/t.key.age" "$work/t.key.before"
+pty "" "SHIM_STRICT=1 SHIM_PW=pw SHIM_PW_ENC=other '$NBS' passwd '$F'"
+check "passwd that fails verification: error, key and data file unchanged, no .new" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "verification failed" && cmp -s "$2/t.key.age" "$3" && cmp -s "$4" "$5" && [ ! -e "$2/t.key.age.new" ]' _ "$out" "$NB_SECRETS_DIR" "$work/t.key.before" "$F" "$work/before.age"
 pty "" "SHIM_PW=pw SHIM_PW_ENC=newpw '$NBS' passwd '$F'"
-check "passwd re-encrypts under the new passphrase" has "passphrase changed"
+check "passwd re-encrypts the key under the new passphrase" has "passphrase changed"
+check "passwd changed the key file and not the data file" bash -c '! cmp -s "$1/t.key.age" "$2" && cmp -s "$3" "$4"' _ "$NB_SECRETS_DIR" "$work/t.key.before" "$F" "$work/before.age"
 pty "" "SHIM_PW=pw '$NBS' list '$F'"
 check "the old passphrase no longer opens the file" bash -c '[ '"$rc"' -ne 0 ]'
 pty "" "SHIM_PW=newpw '$NBS' list '$F'"
 check "the new passphrase opens the file" bash -c '[ '"$rc"' -eq 0 ] && printf "%s" "$1" | grep -q API_TOKEN' _ "$out"
+printf 'export L=1\n' | age -p -o "$work/lg.age"
+pty "" "SHIM_PW=pw SHIM_PW_ENC=newpw '$NBS' passwd '$work/lg.age'"
+check "passwd on an old-format file re-encrypts that file" has "passphrase changed"
 export SHIM_PW=newpw
 
 echo "list --stale"
@@ -260,13 +314,19 @@ check "compare: skips PATH with a warning and survives it" bash -c 'printf "%s" 
 check "compare: exit 1 when something differs" rc_is 1
 check "compare never prints a value" bash -c '! printf "%s" "$1" | grep -q "different"' _ "$out"
 
+echo "completion"
+out=$("$NBS" --complete "")
+check "--complete lists init and migrate" bash -c 'printf "%s\n" "$1" | grep -qx init && printf "%s\n" "$1" | grep -qx migrate' _ "$out"
+out=$("$NBS" --complete migrate "")
+check "--complete offers the data files for migrate, not the key files" bash -c 'printf "%s" "$1" | grep -q "t.env.age" && ! printf "%s" "$1" | grep -q "key.age"' _ "$out"
+
 echo "doctor"
-good="$work/good"; mkdir -m 700 "$good"; : > "$good/a.age"; chmod 600 "$good/a.age"
+good="$work/good"; mkdir -m 700 "$good"; : > "$good/a.age"; chmod 600 "$good/a.age"; : > "$good/a.pub"; chmod 600 "$good/a.pub"
 pty "" "NB_SECRETS_DIR='$good' HOME='$work/home' '$NBS' doctor"
 check "doctor: passes on a clean directory (ignoring git)" bash -c 'printf "%s" "$1" | grep -q "700" && printf "%s" "$1" | grep -q "1 .age file"' _ "$out"
-badd="$work/bad"; mkdir -m 755 "$badd"; : > "$badd/b.age"; chmod 644 "$badd/b.age"; : > "$badd/plain.env"; : > "$badd/c.age.new"
+badd="$work/bad"; mkdir -m 755 "$badd"; : > "$badd/b.age"; chmod 644 "$badd/b.age"; : > "$badd/plain.env"; : > "$badd/c.age.new"; : > "$badd/b.pub"; chmod 644 "$badd/b.pub"; : > "$badd/d.pub.new"
 pty "" "NB_SECRETS_DIR='$badd' HOME='$work/home' '$NBS' doctor"
-check "doctor: flags mode, plaintext and leftover temp file; exit 1" bash -c '[ '"$rc"' -eq 1 ] && printf "%s" "$1" | grep -q "mode 755" && printf "%s" "$1" | grep -q "mode 644" && printf "%s" "$1" | grep -q "plain.env" && printf "%s" "$1" | grep -q "leftover temp"' _ "$out"
+check "doctor: flags mode, plaintext and leftover temp file; exit 1" bash -c '[ '"$rc"' -eq 1 ] && printf "%s" "$1" | grep -q "mode 755" && printf "%s" "$1" | grep -q "mode 644" && printf "%s" "$1" | grep -q "plain.env" && printf "%s" "$1" | grep -q "leftover temp" && printf "%s" "$1" | grep -q "b.pub is mode 644" && printf "%s" "$1" | grep -q "d.pub.new"' _ "$out"
 out=$(NB_SECRETS_DIR="$good" HOME="$work/home" "$NBS" doctor 2>&1 </dev/null); rc=$?
 check "doctor needs no terminal and no passphrase" bash -c 'printf "%s" "$1" | grep -q "age installed"' _ "$out"
 

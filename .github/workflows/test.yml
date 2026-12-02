@@ -42,4 +42,4 @@ jobs:
       - name: shellcheck
         run: |
           shellcheck --version
-          shellcheck bin/nb-secrets test/run.sh test/shim/age
+          shellcheck bin/nb-secrets test/run.sh test/shim/age test/shim/age-keygen
