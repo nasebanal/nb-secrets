@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Test double for `age-keygen`. NOT cryptography: the "private key" is a random token and the
+# "public key" is derived from it by name. Used by test/run.sh together with test/shim/age.
+#   age-keygen        print a new key file (comments and one AGE-SECRET-KEY-SHIM-<n> line)
+#   age-keygen -y F   print the public key of key file F
+case "${1:-}" in
+  "")
+    n="$RANDOM$RANDOM$RANDOM"
+    printf '# created: shim\n# public key: age1shim-%s\nAGE-SECRET-KEY-SHIM-%s\n' "$n" "$n"
+    ;;
+  -y)
+    f="${2:-}"; [ -r "$f" ] || { echo "age-keygen: error: cannot read $f" >&2; exit 1; }
+    n=$(sed -n 's/^AGE-SECRET-KEY-SHIM-//p' "$f" | head -1)
+    [ -n "$n" ] || { echo "age-keygen: error: no identity in $f" >&2; exit 1; }
+    echo "age1shim-$n"
+    ;;
+  *) echo "shim: unsupported: $*" >&2; exit 2 ;;
+esac
