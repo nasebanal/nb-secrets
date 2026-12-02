@@ -102,7 +102,7 @@ Every command answers `-h` / `--help` (`nb-secrets run -h`) with its own usage; 
 
 `nb-secrets -h` lists the commands and the options of every command; a command's own options and its full description are in `nb-secrets <command> -h`. There is deliberately no `get`: a value on screen ends up in terminal logs and screen shares (to check a value, compare it with its source with `compare`).
 
-`set`, `delete` and `passwd` re-encrypt the file, so `age` asks for a passphrase again. Use the file's usual one with `set` / `delete`, or the file's passphrase silently changes; `passwd` is the way to change it. The new file is written next to the old one and moved over it only on success, so a failure leaves the original untouched.
+`set`, `delete` and `passwd` re-encrypt the file, so `age` asks for a passphrase again. `set` / `delete` ask three times (decrypt, re-encrypt, verify): the new file is decrypted and compared with the original, so anything but the file's usual passphrase fails and the file is unchanged; `passwd` is the only way to change it. The new file is written next to the old one and moved over it only on success, so a failure leaves the original untouched.
 
 ### The secrets shell
 
