@@ -23,7 +23,8 @@ Passphrase prompts: use a throw-away one (for example `test`) everywhere, except
 12. Compare: `printf 'export TEST2=<the value you typed>\n' > old.env`, then `$NBS compare old.env "$F"` shows `TEST2  OK`. Delete `old.env`.
 13. Doctor: `$NBS doctor` (with `NB_SECRETS_DIR` still set) is clean for the directory.
 14. Modes: `ls -ld "$NB_SECRETS_DIR"; ls -l "$NB_SECRETS_DIR"` show `drwx------` and `-rw-------` on every file; no `*.new` is left.
-15. Shell: `$NBS shell "$F"` asks for the passphrase once and gives a prompt. In it, `echo ${#TEST2}` prints the value length (not the value) and `$NBS shell "$F"` is refused. Press Ctrl-C at the prompt (you stay in the shell), then `exit`; `echo ${#TEST2}` prints `0`.
-16. Clean up: `rm -r "$NB_SECRETS_DIR"; unset NB_SECRETS_DIR`.
+15. Mark: `printf 'export EVIL=1\n' | age -r "$(cat "$NB_SECRETS_DIR/it.pub")" -o forged.age; cp "$F" good.age; cp forged.age "$F"`: `$NBS run "$F" -- echo ran` says `no verification mark` and prints no `ran`. `$NBS seal "$F"`, answer `n`: nothing changes. Restore with `cp good.age "$F"`.
+16. Shell: `$NBS shell "$F"` asks for the passphrase once and gives a prompt. In it, `echo ${#TEST2}` prints the value length (not the value) and `$NBS shell "$F"` is refused. Press Ctrl-C at the prompt (you stay in the shell), then `exit`; `echo ${#TEST2}` prints `0`.
+17. Clean up: `rm -r "$NB_SECRETS_DIR"; unset NB_SECRETS_DIR`.
 
 Any step that differs from what is written here is a bug: report it with the step number (never with a value).
