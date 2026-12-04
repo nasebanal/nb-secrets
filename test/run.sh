@@ -70,7 +70,7 @@ out=$("$NBS" bogus 2>&1); rc=$?
 check "unknown command: exit 1" rc_is 1
 
 echo "help for each command"
-for c in run shell list set delete passwd init migrate compare doctor --install --uninstall; do
+for c in run shell list set delete passwd init migrate seal compare doctor --install --uninstall; do
   for flag in -h --help; do
     out=$(cd "$work" && HOME="$work/nohome" "$NBS" "$c" "$flag" 2>/dev/null </dev/null); rc=$?
     check "$c $flag: its usage and description on stdout, exit 0, no terminal needed" bash -c '[ '"$rc"' -eq 0 ] && printf "%s\n" "$1" | head -1 | grep -qE "^Usage: nb-secrets $2( |$)" && [ "$(printf "%s\n" "$1" | grep -c "^  ")" -ge 1 ]' _ "$out" "$c"
@@ -82,7 +82,7 @@ check "run -h shows its option, not the one of list" bash -c 'printf "%s" "$1" |
 out=$("$NBS" list -h)
 check "list -h shows its option and not another command paragraph" bash -c 'printf "%s" "$1" | grep -q -- "--stale DAYS" && ! printf "%s" "$1" | grep -qE -- "--only|add NAME or replace"' _ "$out"
 # Each description must be there to its last line, and stop before the next one.
-for pair in 'run|the command with empty values.' 'shell|replaces the value from the file.' 'list|also flags variables older than DAYS or undated and exits 1.' 'set|is refused with a pointer to `migrate`.' 'delete|remove NAME after a y/N confirmation.' 'passwd|manager at once: it is the only key to the file.' 'init|there is no recovery.' 'migrate|delete it yourself.' 'compare|The old file is executed as shell code' 'doctor|plaintext (credential.helper=store). Exits 1 if anything is flagged.' '--install|somewhere else, it stops and says so. If DIR is not on your PATH it prints the line to add.' '--uninstall|Your encrypted files are not touched.'; do
+for pair in 'run|the command with empty values.' 'shell|replaces the value from the file.' 'list|also flags variables older than DAYS or undated and exits 1.' 'set|is refused with a pointer to `migrate`.' 'delete|remove NAME after a y/N confirmation.' 'passwd|manager at once: it is the only key to the file.' 'init|there is no recovery.' 'migrate|delete it yourself.' 'seal|A wrong mark is never replaced.' 'compare|The old file is executed as shell code' 'doctor|plaintext (credential.helper=store). Exits 1 if anything is flagged.' '--install|somewhere else, it stops and says so. If DIR is not on your PATH it prints the line to add.' '--uninstall|Your encrypted files are not touched.'; do
   c=${pair%%|*}; last=${pair#*|}
   out=$("$NBS" "$c" -h); rc=$?
   check "$c -h: the whole description, nothing after it" bash -c 'printf "%s\n" "$1" | tail -1 | grep -qF -- "$2"' _ "$out" "$last"
@@ -313,6 +313,75 @@ check "compare: MISSING-IN-OLD for commented-out" bash -c 'printf "%s" "$1" | gr
 check "compare: skips PATH with a warning and survives it" bash -c 'printf "%s" "$1" | grep -q "PATH is defined"' _ "$out"
 check "compare: exit 1 when something differs" rc_is 1
 check "compare never prints a value" bash -c '! printf "%s" "$1" | grep -q "different"' _ "$out"
+
+echo "verification mark"
+export M="$NB_SECRETS_DIR/t.env.age"
+cp "$M" "$work/m.good"
+PUB=$(cat "$NB_SECRETS_DIR/t.pub")
+# Independent check with a standard HMAC implementation (the shim files are base64 after line 1).
+out=$(python3 -I - "$NB_SECRETS_DIR/t.key.age" "$M" <<'EOF'
+import base64, hashlib, hmac, sys
+def body(p): return base64.b64decode(open(p,'rb').read().split(b'\n',1)[1])
+secret=[l for l in body(sys.argv[1]).split(b'\n') if l.startswith(b'AGE-SECRET-KEY-')][0]
+key=hashlib.sha256(b'nb-secrets mac v1\n'+secret).hexdigest().encode()
+content,mark=body(sys.argv[2]).rstrip(b'\n').rsplit(b'\n',1)
+print('same' if mark==b'# nb-mac=v1:'+hmac.new(key,content,hashlib.sha256).hexdigest().encode() else 'different')
+EOF
+); rc=$?
+check "the mark is the HMAC-SHA256 of the content" bash -c '[ "$1" = same ]' _ "$out"
+# forge: what someone with only the public key can write
+forge() { printf '%b' "$1" | age -r "$PUB" -o "$M"; }
+forged="export API_TOKEN=evil\ntouch '$work/pwned'\n"
+forge "$forged"
+pty "" "'$NBS' run '$M' -- echo ran"
+check "run refuses a file without a mark and executes nothing of it" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "no verification mark" && ! printf "%s" "$1" | grep -qx ran && [ ! -e "$2/pwned" ]' _ "$out" "$work"
+forge "${forged}# nb-mac=v1:$(printf '0%.0s' {1..64})\n"
+cp "$M" "$work/m.forged"
+for c in "run '$M' -- echo ran" "shell '$M'" "list '$M'" "set '$M' X" "delete '$M' API_TOKEN" "compare '$work/old.env' '$M'" "seal '$M'"; do
+  case "$c" in
+    set*) pty "" "echo v | '$NBS' $c" ;;
+    *) pty "y\n" "SHELL='$work/fakeshell' '$NBS' $c" ;;
+  esac
+  check "${c%% *} refuses a wrong mark; nothing executed or changed" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "failed verification" && [ ! -e "$2/pwned" ] && cmp -s "$3" "$2/m.forged"' _ "$out" "$work" "$M"
+done
+# a changed line under the original mark
+tail -n +2 "$work/m.good" | base64 -d | sed 's/^export API_TOKEN=.*/export API_TOKEN=changed/' | age -r "$PUB" -o "$M"
+pty "" "'$NBS' run '$M' -- echo ran"
+check "run refuses changed content under the old mark" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "failed verification"' _ "$out"
+# lines appended after a good mark
+{ tail -n +2 "$work/m.good" | base64 -d; echo "touch '$work/pwned'"; } | age -r "$PUB" -o "$M"
+pty "" "'$NBS' run '$M' -- echo ran"
+check "run refuses lines appended after the mark" bash -c '[ '"$rc"' -ne 0 ] && [ ! -e "$2/pwned" ]' _ "$out" "$work"
+pty "y\n" "'$NBS' seal '$M'"
+check "seal refuses a file whose mark is not on the last line" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "not sealed" && [ ! -e "$2/pwned" ]' _ "$out" "$work"
+
+echo "seal"
+forge "$forged"
+pty "y\n" "'$NBS' seal '$M'"
+check "seal refuses a line that is not an assignment or a comment" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "not sealed" && [ ! -e "$2/pwned" ]' _ "$out" "$work"
+forge '# by hand\nexport H=1\n'
+cp "$M" "$work/m.hand"
+pty "n\n" "'$NBS' seal '$M'"
+check "seal answered n changes nothing" bash -c '[ '"$rc"' -ne 0 ] && cmp -s "$1" "$2"' _ "$M" "$work/m.hand"
+pty "y\n" "'$NBS' seal '$M'"
+check "seal answered y marks the file and lists names" bash -c '[ '"$rc"' -eq 0 ] && printf "%s" "$1" | grep -q "^sealed" && printf "%s" "$1" | grep -q " H "' _ "$out"
+pty "" "'$NBS' run '$M' -- sh -c 'echo h=\$H'"
+check "a sealed file runs" has "h=1"
+pty "" "'$NBS' seal '$M'"
+check "seal on a sealed file says so" has "already sealed"
+pty "" "'$NBS' seal '$work/lg.age'"
+check "seal refuses an old-format file" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "nb-secrets migrate"' _ "$out"
+cp "$work/m.good" "$M"
+
+echo "old bash"
+if [ -x /bin/bash ] && [ "$(/bin/bash -c 'echo ${BASH_VERSINFO[0]}')" -lt 4 ]; then
+  pty "" "/bin/bash '$NBS' run '$M' -- echo ran"
+  check "bash 3.2: refused, command not run" bash -c '[ '"$rc"' -ne 0 ] && printf "%s" "$1" | grep -q "needs bash 4" && ! printf "%s" "$1" | grep -qx ran' _ "$out"
+  out=$(/bin/bash "$NBS" -h); rc=$?
+  check "bash 3.2: help still works" rc_is 0
+else
+  echo "  skip  no bash older than 4 here"
+fi
 
 echo "completion"
 out=$("$NBS" --complete "")

@@ -1,6 +1,6 @@
 # NASEBANAL Secrets
 
-Keep secrets in passphrase-encrypted files and hand them to a command only when you type the passphrase. One small bash script on top of [age](https://github.com/FiloSottile/age); no server, no account, no key files.
+Keep secrets in passphrase-encrypted files and hand them to a command only when you type the passphrase. One small bash script on top of [age](https://github.com/FiloSottile/age); no server, no account. The only key file is the private key, itself encrypted under your passphrase.
 
 ## 📋 Table of Contents
 
@@ -34,7 +34,7 @@ Plaintext `.env` files and shell profiles are where secrets leak: into a reposit
 
 ### Commands
 - [`age`](https://github.com/FiloSottile/age) 1.1 or later (passphrase mode); developed with 1.3.2. **Required**: `nb-secrets` does the file handling, `age` does the cryptography. `brew install age`, or your distribution's package.
-- `bash` 4 or later is recommended; developed and tested with 5.3. (macOS ships bash 3.2 as `/bin/bash`: use `brew install bash`.)
+- `bash` 4 or later, **required**; developed and tested with 5.3. macOS ships bash 3.2 as `/bin/bash`, which `nb-secrets` refuses to run with: `brew install bash` and have it before `/bin` on your `PATH`.
 - Ordinary tools: `sed`, `awk`, `grep`, `sort`, `comm`, `cut`, `date`, `stat`, and `shasum` or `sha256sum`.
 - `git` (optional): only `doctor` uses it, to check `credential.helper`.
 
@@ -55,8 +55,8 @@ Plaintext `.env` files and shell profiles are where secrets leak: into a reposit
 ## 🛠 Getting Started
 
 ```bash
-# 1. install age (once)
-brew install age
+# 1. install age and a current bash (once)
+brew install age bash
 
 # 2. put the script on your PATH
 git clone https://github.com/nasebanal/nb-secrets.git
@@ -78,11 +78,13 @@ nb-secrets set ~/.secrets/deploy.env.age NEW_TOKEN             # add or replace 
 nb-secrets doctor
 ```
 
+`set` adds the [verification mark](#commands) by itself, so files you create this way never need `seal`.
+
 With the [`nb` command](https://github.com/nasebanal/nb-cli) (0.15.0 or later) installed, every command above also runs as `nb secrets ...` (`nb` runs `nb-<name>` from your PATH), and `nb -h` lists it: `nb secrets list ~/.secrets/deploy.env.age` is the same as `nb-secrets list ~/.secrets/deploy.env.age`. `nb-secrets` itself needs neither `nb` nor Node. Tab completion (`nb secrets <TAB>`, and the `.age` files after `run` / `list` / `set`) needs one line in `~/.zshrc`, after `compinit`: `source <(nb completion zsh)` (nb 1.1.0 or later; see [Tab completion](https://github.com/nasebanal/nb-cli#tab-completion)). It lists names only: nothing is decrypted.
 
 One name is three files: `deploy.key.age` (the private key under the passphrase), `deploy.pub` (the public key, plaintext) and `deploy.env.age` (the variables). Reading decrypts the key into memory, once per command, and drops it when the command ends.
 
-Moving from a plaintext shell file you already use: `nb-secrets init x`, then `age -r "$(cat ~/.secrets/x.pub)" -o ~/.secrets/x.env.age old.env`, then `nb-secrets compare old.env ~/.secrets/x.env.age` and expect `OK` on every line before you delete the old file.
+Moving from a plaintext shell file you already use: `nb-secrets init x`, then `age -r "$(cat ~/.secrets/x.pub)" -o ~/.secrets/x.env.age old.env`, then `chmod 600 ~/.secrets/x.env.age`, then `nb-secrets seal ~/.secrets/x.env.age` (adds the verification mark), then `nb-secrets compare old.env ~/.secrets/x.env.age` and expect `OK` on every line before you delete the old file.
 
 Files made the old way (plain `age -p`, no key pair) can still be read by every command. `set` and `delete` refuse them: move one with `nb-secrets migrate ~/.secrets/old.env.age newname` (the old file is kept; delete it yourself once the new one checks out).
 
@@ -100,6 +102,7 @@ Every command answers `-h` / `--help` (`nb-secrets run -h`) with its own usage; 
 | `init <name>` | Create `<name>.key.age` and `<name>.pub`: a new key pair, the private key under a passphrase you type twice and once more to verify. Refuses to overwrite anything |
 | `migrate <old.age> <name>` | Move an old passphrase-only file to a key pair: decrypt with the old passphrase, write the three new files, check they decrypt to the same content. The old file is kept |
 | `passwd <file.age>` | Change the passphrase of the file's private key: current, new twice, new once more to verify; replaces the key file only if the re-read key matches. The data file is not touched |
+| `seal <file.age>` | Add the verification mark to a data file that has none (written by an earlier version, or directly with `age -r`). It trusts the content as it is, so use it only on a file you know you made. Lists the names, refuses lines that are not `NAME=value` or comments, asks y/N; never replaces a wrong mark |
 | `compare <old-shell-file> <file.age>` | Per variable: `OK` / `DIFF` / `MISSING-IN-OLD` by SHA-256 of the values; prints no value |
 | `--install [DIR]` | Link this script into `DIR` (default `~/.local/bin`) so `nb-secrets` is on your PATH. A symlink, so `git pull` updates it; it never replaces a file or link it did not make, and prints the line to add to your shell if `DIR` is not on your PATH |
 | `--uninstall [DIR]` | Remove that link from `DIR` (default `~/.local/bin`). It removes only a link that points to this script, never a file or another program's link, and says so when there is nothing to remove. Your encrypted files are not touched. |
@@ -108,6 +111,10 @@ Every command answers `-h` / `--help` (`nb-secrets run -h`) with its own usage; 
 `nb-secrets -h` lists the commands and the options of every command; a command's own options and its full description are in `nb-secrets <command> -h`. There is deliberately no `get`: a value on screen ends up in terminal logs and screen shares (to check a value, compare it with its source with `compare`).
 
 Reading asks for the passphrase (a wrong one is asked again, 3 tries in all). `set` / `delete` read once, then encrypt to the public key, decrypt the result with the private key held in memory and compare it with what they meant to write; only then is the new file moved over the old one, so a failure leaves the original untouched and no `.new` behind. They never ask for a passphrase to write, so nothing but `passwd` can change it.
+
+Every data file of a key pair ends with a verification mark, `# nb-mac=v1:<hex>`: an HMAC-SHA256 of the content above it, with a key derived from the private key (SHA-256 of `nb-secrets mac v1`, a newline and the `AGE-SECRET-KEY` line, used as 64 hex characters). `set`, `delete` and `migrate` write it; every command that reads the file checks it first and stops if it is missing or wrong. A file written by an earlier version has none: check where it came from, then `nb-secrets seal` it once. If you are not sure, delete it, and `set` the values again from your password manager. Old passphrase-only files need no mark.
+
+Once a file has a mark, do not `set` or `delete` it with an earlier version of `nb-secrets`: that version leaves the old mark in the middle of the file, and this one then refuses to read or `seal` it.
 
 ### The secrets shell
 
@@ -143,9 +150,25 @@ Read this before you trust it:
 - **It is not a defence against code already running as you.** A process with your privileges can allocate a pseudo-terminal, read your shell's memory, or watch the process environment of a command or shell started with `run` / `shell`. The terminal requirement and the passphrase stop accidents and casual reads, and they make an unattended read impossible without your passphrase; they do not stop a determined attacker on your account.
 - **Values reach the command in its environment.** Anything that can read that process's environment (same user, `ps eww` on some systems, a crash dump) can see them while it runs. With `shell`, that lasts until you `exit`.
 - **`age` passphrase mode is only as strong as the passphrase.** Use a long random one from a password manager. It protects the private key file (`<name>.key.age`); whoever has that file can try passphrases offline.
-- **The public key is not secret, so it is not a seal.** Anyone who can write to the directory can encrypt their own `<name>.env.age` to `<name>.pub` and put it in place of yours; `run` / `shell` would then hand their values to your command. A passphrase-only file could not be forged this way. Keep the directory private (`doctor` checks the modes) and look at `list` before running something sensitive.
+- **The public key is not secret, so each data file carries a verification mark.** Anyone who can write to the directory can encrypt their own `<name>.env.age` to `<name>.pub`. The mark (HMAC-SHA256, keyed from the private key) is what stops it: a file without a good mark is neither listed nor executed. It does **not** detect an older copy of one of your own files put back in place, and it does nothing against someone who has the key file and its passphrase, or who can change the script. Keep the directory private (`doctor` checks the modes).
 - **No audit trail, no sharing, no access control.** It is a single-user tool for one machine. For teams use a secrets manager.
 - **Values already leaked stay leaked.** Deleting a repository or rewriting history does not un-leak a value that was once pushed: rotate it.
+
+### AI coding agents
+
+Encryption keeps an agent that can read your files from reading the values: without the passphrase it sees ciphertext (plus the file names and the public key). That is enough against an agent that reads files in the course of normal work. It is **not** enough against an agent that runs as you and has been given malicious instructions.
+
+To keep the values out of an agent's reach:
+
+- Do not start an agent inside `nb-secrets shell` or under `run`: it gets the variables in its environment. If an agent wrote the script you are about to `run`, read it first.
+- Never give an agent the passphrase (pasted into a chat, written to a file).
+- Leave no plaintext copy behind, such as the old shell file or `.env` you migrated from.
+
+What this does not cover:
+
+- **An agent that can write the script you run.** `--install` makes a symlink, so a change in the checkout takes effect on your next command, before any review, and a changed script can capture your passphrase. If agents work on this repository, install from a separate clone that they cannot write.
+- **An agent that can write the secrets directory.** It cannot make a file that passes the verification mark, but it can delete files or put an older copy back.
+- **Deny rules and sandboxes belong to the agent tool, not to `nb-secrets`.** Rules set for one tool do nothing for another, and a rule that blocks a file-reading tool may not block a script that reads the same file. Prefer a sandbox enforced by the operating system, and deny both reading and writing the secrets directory.
 
 ## 🧪 Testing
 
